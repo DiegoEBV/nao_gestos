@@ -1,6 +1,6 @@
 """
-servidor_deteccion.py  —  Servidor de deteccion de gestos (Python 3)
-Recibe frames del NAO, cuenta dedos con MediaPipe y retorna la accion.
+servidor_deteccion.py - Servidor de deteccion de gestos (Python 3)
+Recibe frames del NAO, cuenta dedos con MediaPipe Tasks y retorna la accion.
 
 Requisitos:
     pip install flask mediapipe opencv-python numpy
@@ -8,29 +8,34 @@ Requisitos:
 Uso:
     python servidor_deteccion.py
     python servidor_deteccion.py --puerto 5000 --debug
+    python servidor_deteccion.py --modelo modelos/hand_landmarker.task
 """
 
-import base64
 import argparse
-import numpy as np
+import base64
+import os
+import threading
+import time
+
 import cv2
 import mediapipe as mp
-from flask import Flask, request, jsonify
+import numpy as np
+from flask import Flask, jsonify, request
+
+BaseOptions = mp.tasks.BaseOptions
+HandLandmarker = mp.tasks.vision.HandLandmarker
+HandLandmarkerOptions = mp.tasks.vision.HandLandmarkerOptions
+VisionRunningMode = mp.tasks.vision.RunningMode
 
 app = Flask(__name__)
 
-# ── MediaPipe setup ─────────────────────────────────────────────────────────
-mp_hands   = mp.solutions.hands
-mp_drawing = mp.solutions.drawing_utils
+DIR_ACTUAL = os.path.dirname(os.path.abspath(__file__))
+MODELO_DEFAULT = os.path.join(DIR_ACTUAL, "modelos", "hand_landmarker.task")
 
-hands = mp_hands.Hands(
-    static_image_mode=False,        # False = modo video (mas eficiente)
-    max_num_hands=1,                # Solo detectar una mano
-    min_detection_confidence=0.70,
-    min_tracking_confidence=0.60
-)
+landmarker = None
+landmarker_lock = threading.Lock()
+ultimo_timestamp_ms = 0
 
-# ── Mapa de dedos → accion ──────────────────────────────────────────────────
 MAPA_ACCIONES = {
     0: "ninguna",
     1: "mover_brazos",
@@ -40,55 +45,67 @@ MAPA_ACCIONES = {
     5: "ninguna",
 }
 
-# ── Indices de landmarks MediaPipe ──────────────────────────────────────────
-#
-#  Cada dedo tiene 4 puntos: MCP(base) → PIP → DIP → TIP(punta)
-#  Un dedo esta levantado si TIP.y < PIP.y (coordenadas: 0=arriba, 1=abajo)
-#
-#       4  TIP  ← punta
-#       3  DIP
-#       2  PIP  ← comparamos con TIP
-#       1  MCP
-#
 DEDOS_LANDMARKS = {
-    "indice":  {"tip": 8,  "pip": 6},
-    "medio":   {"tip": 12, "pip": 10},
-    "anular":  {"tip": 16, "pip": 14},
+    "indice": {"tip": 8, "pip": 6},
+    "medio": {"tip": 12, "pip": 10},
+    "anular": {"tip": 16, "pip": 14},
     "menique": {"tip": 20, "pip": 18},
 }
-# Pulgar: comparacion horizontal (eje X), no vertical
-# TIP.x < IP.x significa levantado (mano derecha)
+
 PULGAR_TIP = 4
-PULGAR_IP  = 3
+PULGAR_IP = 3
+
+
+def crear_landmarker(modelo_path):
+    """Crea el detector con la API nueva de MediaPipe Tasks."""
+    if not os.path.exists(modelo_path):
+        raise RuntimeError(
+            "No existe el modelo: %s. Descarga hand_landmarker.task y colocalo ahi."
+            % modelo_path
+        )
+
+    options = HandLandmarkerOptions(
+        base_options=BaseOptions(model_asset_path=modelo_path),
+        running_mode=VisionRunningMode.VIDEO,
+        num_hands=1,
+        min_hand_detection_confidence=0.70,
+        min_hand_presence_confidence=0.60,
+        min_tracking_confidence=0.60,
+    )
+    return HandLandmarker.create_from_options(options)
+
+
+def siguiente_timestamp_ms():
+    """MediaPipe VIDEO exige timestamps crecientes."""
+    global ultimo_timestamp_ms
+    ahora = int(time.time() * 1000)
+    if ahora <= ultimo_timestamp_ms:
+        ahora = ultimo_timestamp_ms + 1
+    ultimo_timestamp_ms = ahora
+    return ahora
 
 
 def contar_dedos(landmarks, handedness="Right"):
     """
-    Cuenta los dedos levantados dados los landmarks de MediaPipe.
-
-    Parametros:
-        landmarks:   lista de NormalizedLandmark
-        handedness:  "Right" o "Left" — afecta la logica del pulgar
+    Cuenta los dedos levantados dados los landmarks de MediaPipe Tasks.
 
     Retorna: int (0-5)
     """
     conteo = 0
 
-    # ── Dedos 2-5 (indice al menique) ──────────────────────────────────────
-    for nombre, pts in DEDOS_LANDMARKS.items():
+    for pts in DEDOS_LANDMARKS.values():
         tip = landmarks[pts["tip"]]
         pip = landmarks[pts["pip"]]
-        if tip.y < pip.y:   # TIP mas arriba que PIP = levantado
+        if tip.y < pip.y:
             conteo += 1
 
-    # ── Pulgar: comparacion horizontal ─────────────────────────────────────
     tip = landmarks[PULGAR_TIP]
-    ip  = landmarks[PULGAR_IP]
+    ip = landmarks[PULGAR_IP]
 
     if handedness == "Right":
-        levantado = tip.x < ip.x   # mano derecha: pulgar va hacia la izquierda
+        levantado = tip.x < ip.x
     else:
-        levantado = tip.x > ip.x   # mano izquierda: pulgar va hacia la derecha
+        levantado = tip.x > ip.x
 
     if levantado:
         conteo += 1
@@ -96,62 +113,67 @@ def contar_dedos(landmarks, handedness="Right"):
     return conteo
 
 
-def procesar_imagen(imagen_bytes, es_bgr=True):
-    """
-    Decodifica la imagen y aplica MediaPipe.
+def obtener_handedness(resultado):
+    if not resultado.handedness:
+        return "Right"
 
-    Parametros:
-        imagen_bytes: bytes crudos de la imagen
-        es_bgr:       True si viene del NAO (BGR), False si es RGB
+    categoria = resultado.handedness[0][0]
+    return getattr(categoria, "category_name", None) or getattr(
+        categoria, "display_name", None
+    ) or "Right"
 
-    Retorna: (dedos, accion) o (0, "ninguna") si no detecta mano
-    """
-    # Decodificar bytes → numpy array → imagen
+
+def decodificar_frame(imagen_bytes, es_bgr=True):
     np_arr = np.frombuffer(imagen_bytes, dtype=np.uint8)
-    frame  = cv2.imdecode(np_arr, cv2.IMREAD_COLOR)
+    frame = cv2.imdecode(np_arr, cv2.IMREAD_COLOR)
 
     if frame is None:
-        # imdecode falla con imagenes crudas (raw de NAO sin header JPEG)
-        # Intentar como array raw
         try:
             frame = np.frombuffer(imagen_bytes, dtype=np.uint8).reshape((240, 320, 3))
         except Exception:
-            return 0, "ninguna"
+            return None
 
-    # Convertir a RGB para MediaPipe
     if es_bgr:
         frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
     else:
         frame_rgb = frame
 
-    resultado = hands.process(frame_rgb)
+    return np.ascontiguousarray(frame_rgb)
 
-    if not resultado.multi_hand_landmarks:
+
+def procesar_imagen(imagen_bytes, es_bgr=True):
+    """
+    Decodifica la imagen y aplica MediaPipe Tasks HandLandmarker.
+
+    Retorna: (dedos, accion) o (0, "ninguna") si no detecta mano.
+    """
+    frame_rgb = decodificar_frame(imagen_bytes, es_bgr=es_bgr)
+    if frame_rgb is None:
         return 0, "ninguna"
 
-    # Tomar la primera mano detectada
-    hand_landmarks = resultado.multi_hand_landmarks[0]
+    mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=frame_rgb)
 
-    # Determinar si es mano derecha o izquierda
-    handedness = "Right"
-    if resultado.multi_handedness:
-        handedness = resultado.multi_handedness[0].classification[0].label
+    with landmarker_lock:
+        resultado = landmarker.detect_for_video(mp_image, siguiente_timestamp_ms())
 
-    dedos  = contar_dedos(hand_landmarks.landmark, handedness)
+    if not resultado.hand_landmarks:
+        return 0, "ninguna"
+
+    landmarks = resultado.hand_landmarks[0]
+    handedness = obtener_handedness(resultado)
+    dedos = contar_dedos(landmarks, handedness)
     accion = MAPA_ACCIONES.get(dedos, "ninguna")
 
     return dedos, accion
 
 
-# ── Endpoints Flask ─────────────────────────────────────────────────────────
-
 @app.route("/ping", methods=["GET"])
 def ping():
     """Endpoint de verificacion de estado."""
     return jsonify({
-        "status":  "ok",
-        "version": "1.0",
-        "modelo":  "mediapipe-hands"
+        "status": "ok",
+        "version": "2.0",
+        "modelo": "mediapipe-tasks-hand-landmarker",
     })
 
 
@@ -174,31 +196,34 @@ def detectar():
     except Exception as e:
         return jsonify({"error": "Base64 invalido: %s" % str(e)}), 400
 
-    es_bgr = (data.get("formato", "bgr") == "bgr")
-
+    es_bgr = data.get("formato", "bgr") == "bgr"
     dedos, accion = procesar_imagen(imagen_bytes, es_bgr=es_bgr)
 
     return jsonify({
-        "dedos":  dedos,
-        "accion": accion
+        "dedos": dedos,
+        "accion": accion,
     })
 
 
-# ── Entry point ─────────────────────────────────────────────────────────────
-
 def main():
+    global landmarker
+
     parser = argparse.ArgumentParser(description="Servidor de deteccion de gestos")
-    parser.add_argument("--host",   default="0.0.0.0",  help="Host a escuchar")
+    parser.add_argument("--host", default="0.0.0.0", help="Host a escuchar")
     parser.add_argument("--puerto", type=int, default=5000, help="Puerto")
-    parser.add_argument("--debug",  action="store_true", help="Modo debug Flask")
+    parser.add_argument("--debug", action="store_true", help="Modo debug Flask")
+    parser.add_argument("--modelo", default=MODELO_DEFAULT, help="Ruta al modelo .task")
     args = parser.parse_args()
+
+    landmarker = crear_landmarker(args.modelo)
 
     print("=" * 50)
     print("  Servidor Deteccion de Gestos")
     print("=" * 50)
     print("  Host:    %s" % args.host)
     print("  Puerto:  %d" % args.puerto)
-    print("  Modelo:  MediaPipe Hands")
+    print("  Modelo:  MediaPipe Tasks HandLandmarker")
+    print("  Archivo: %s" % args.modelo)
     print("=" * 50)
     print("\nEsperando frames del NAO...\n")
 
