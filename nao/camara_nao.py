@@ -56,14 +56,25 @@ class CamaraNAO(object):
         self._limpiar_cliente()
 
         try:
-            self.cliente = self.proxy.subscribe(
+            #self.cliente = self.proxy.subscribe(
+            #    NOMBRE_CLIENTE,
+            #    RESOLUCION,
+            #    COLOR_SPACE,
+            #    FPS
+            #)
+            self.cliente = self.proxy.subscribeCamera(
                 NOMBRE_CLIENTE,
+                0,
                 RESOLUCION,
                 COLOR_SPACE,
                 FPS
-            )
+            ) # prueba
+
             self._conectado = True
-            print("[Camara] Suscrito OK — res=%d colorspace=%d fps=%d"
+
+            #print("Camara simulada:", self.proxy.isCameraSimulated()) # prueba
+
+            print("[Camara] Suscrito OK - res=%d colorspace=%d fps=%d"
                   % (RESOLUCION, COLOR_SPACE, FPS))
             return True
         except Exception as e:
