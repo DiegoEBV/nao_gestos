@@ -18,9 +18,10 @@ from antirebote    import SistemaAntiRebote
 
 
 # ── Configuracion por defecto ───────────────────────────────────────────────
-NAO_IP       = "192.168.1.10"
+#NAO_IP       = "127.0.0.1"
+NAO_IP       = "169.254.153.88"
 NAO_PORT     = 9559
-SERVIDOR_IP  = "192.168.1.5"
+SERVIDOR_IP  = "10.183.145.92"
 SERVIDOR_PORT = 5000
 INTERVALO    = 0.1   # segundos entre capturas (~10 fps)
 
@@ -164,4 +165,7 @@ def main():
 
 
 if __name__ == "__main__":
+    # video = ALProxy("ALVideoDevice", "127.0.0.1", 59606)
+    #   for m in video.getMethodList():
+    #   print(m)
     main()

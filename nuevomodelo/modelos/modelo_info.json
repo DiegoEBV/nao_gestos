@@ -1,0 +1,15 @@
+{
+  "modelo_elegido": "Random Forest",
+  "accuracy_cv": 1.0,
+  "std_cv": 0.0,
+  "accuracy_test": 1.0,
+  "clases": {
+    "0": "0 dedos",
+    "1": "1 dedo",
+    "2": "2 dedos",
+    "3": "3 dedos",
+    "4": "4 dedos",
+    "5": "5 dedos"
+  },
+  "n_features": 63
+}

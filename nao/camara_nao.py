@@ -56,8 +56,9 @@ class CamaraNAO(object):
         self._limpiar_cliente()
 
         try:
-            self.cliente = self.proxy.subscribe(
+            self.cliente = self.proxy.subscribeCamera(
                 NOMBRE_CLIENTE,
+                0,
                 RESOLUCION,
                 COLOR_SPACE,
                 FPS
