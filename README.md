@@ -62,6 +62,7 @@ scp -r nao/ nao@192.168.1.10:/home/nao/gestos/
 ```bash
 cd servidor/
 python servidor_deteccion.py
+# py -3.11 servidor_deteccion.py
 ```
 
 Salida esperada:

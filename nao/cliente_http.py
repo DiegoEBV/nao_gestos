@@ -25,7 +25,7 @@ class ClienteDeteccion(object):
         try:
             req  = urllib2.urlopen(url_ping, timeout=2)
             data = json.loads(req.read())
-            print("[Cliente] Servidor OK — version: %s" % data.get("version", "?"))
+            print("[Cliente] Servidor OK - version: %s" % data.get("version", "?"))
             return True
         except Exception as e:
             print("[Cliente] ERROR: Servidor no responde en %s" % url_ping)
